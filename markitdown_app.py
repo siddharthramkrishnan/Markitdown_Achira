@@ -18,7 +18,16 @@ from flask import Flask, request, jsonify, render_template_string
 from markitdown import MarkItDown
 
 app = Flask(__name__)
-md = MarkItDown()
+_md_plain = MarkItDown()
+
+
+def _get_md(api_key: str = "", model: str = "gpt-4o") -> MarkItDown:
+    key = api_key or os.environ.get("OPENAI_API_KEY", "")
+    if key:
+        from openai import OpenAI
+        client = OpenAI(api_key=key)
+        return MarkItDown(llm_client=client, llm_model=model)
+    return _md_plain
 
 SUPPORTED = [
     ".pdf", ".docx", ".doc", ".pptx", ".ppt",
@@ -199,6 +208,81 @@ HTML = """<!DOCTYPE html>
     font-family: 'IBM Plex Mono', monospace;
     color: var(--muted);
   }
+  .ai-section {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .ai-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0.55rem 0.75rem;
+    cursor: pointer;
+    background: var(--surface2);
+    user-select: none;
+    font-size: 0.78rem;
+    font-family: 'IBM Plex Mono', monospace;
+  }
+  .ai-header:hover { background: #252525; }
+  .ai-badge {
+    font-size: 0.62rem;
+    background: rgba(120,245,198,0.12);
+    color: var(--accent);
+    border: 1px solid rgba(120,245,198,0.25);
+    border-radius: 3px;
+    padding: 1px 5px;
+    margin-left: auto;
+  }
+  .ai-toggle { font-size: 0.65rem; color: var(--muted); }
+  .ai-body {
+    padding: 0.8rem 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    border-top: 1px solid var(--border);
+  }
+  .ai-body.hidden { display: none; }
+  .ai-row { display: flex; flex-direction: column; gap: 3px; }
+  .ai-label { font-size: 0.68rem; color: var(--muted); font-family: 'IBM Plex Mono', monospace; }
+  .ai-input {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.5rem 0.7rem;
+    color: var(--text);
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 0.76rem;
+    width: 100%;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  .ai-input:focus { border-color: var(--accent); }
+  .ai-select {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.5rem 0.7rem;
+    color: var(--text);
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 0.76rem;
+    width: 100%;
+    outline: none;
+    cursor: pointer;
+  }
+  .ai-hint { font-size: 0.66rem; color: var(--muted); line-height: 1.4; }
+  .llm-pill {
+    display: inline-block;
+    background: rgba(120,245,198,0.1);
+    color: var(--accent);
+    border: 1px solid rgba(120,245,198,0.2);
+    border-radius: 3px;
+    padding: 1px 6px;
+    font-size: 0.66rem;
+    font-family: 'IBM Plex Mono', monospace;
+    vertical-align: middle;
+    margin-left: 4px;
+  }
   .right {
     display: flex;
     flex-direction: column;
@@ -336,6 +420,30 @@ HTML = """<!DOCTYPE html>
       </div>
     </div>
 
+    <div class="ai-section">
+      <div class="ai-header" onclick="toggleAI()">
+        <span>AI Enhancement</span>
+        <span class="ai-badge">OpenAI</span>
+        <span class="ai-toggle" id="aiToggleIcon">▶</span>
+      </div>
+      <div class="ai-body hidden" id="aiBody">
+        <div class="ai-row">
+          <span class="ai-label">OpenAI API Key</span>
+          <input class="ai-input" type="password" id="openaiKey" placeholder="sk-…" autocomplete="off">
+        </div>
+        <div class="ai-row">
+          <span class="ai-label">Model</span>
+          <select class="ai-select" id="openaiModel">
+            <option value="gpt-4o">gpt-4o (recommended)</option>
+            <option value="gpt-4o-mini">gpt-4o-mini (faster)</option>
+            <option value="gpt-4-turbo">gpt-4-turbo</option>
+            <option value="gpt-4">gpt-4</option>
+          </select>
+        </div>
+        <p class="ai-hint">When set, images are described and complex documents get richer extraction. Key is sent only to your own OpenAI account and never stored.</p>
+      </div>
+    </div>
+
     <div>
       <div class="section-label">Supported formats</div>
       <div class="formats">
@@ -352,6 +460,7 @@ HTML = """<!DOCTYPE html>
       <div class="tab active" id="tab-raw" onclick="switchTab('raw')">raw markdown</div>
       <div class="tab" id="tab-rendered" onclick="switchTab('rendered')">rendered preview</div>
       <button class="copy-btn" onclick="copyMarkdown()">copy</button>
+      <button class="copy-btn" id="downloadBtn" onclick="downloadMarkdown()" style="display:none">download .md</button>
     </div>
     <div class="result-body">
       <div id="placeholder" class="placeholder">
@@ -372,6 +481,20 @@ HTML = """<!DOCTYPE html>
   let currentTab = 'raw';
   let markdownContent = '';
   let selectedFile = null;
+
+  function toggleAI() {
+    const body = document.getElementById('aiBody');
+    const icon = document.getElementById('aiToggleIcon');
+    const hidden = body.classList.toggle('hidden');
+    icon.textContent = hidden ? '▶' : '▼';
+  }
+
+  function getAIParams() {
+    return {
+      api_key: document.getElementById('openaiKey').value.trim(),
+      model: document.getElementById('openaiModel').value,
+    };
+  }
 
   const dropZone = document.getElementById('dropZone');
   const fileInput = document.getElementById('fileInput');
@@ -410,14 +533,17 @@ HTML = """<!DOCTYPE html>
     btn.innerHTML = '<span class="spinner"></span>Converting…';
     setStatus('<span class="spinner"></span>converting…');
 
+    const { api_key, model } = getAIParams();
     const formData = new FormData();
     formData.append('file', selectedFile);
+    formData.append('api_key', api_key);
+    formData.append('model', model);
 
     try {
       const res = await fetch('/convert', { method: 'POST', body: formData });
       const data = await res.json();
       if (data.error) throw new Error(data.error);
-      showResult(data.markdown, data.title, data.chars, data.lines);
+      showResult(data.markdown, data.title, data.chars, data.lines, data.llm_used);
     } catch (err) {
       setStatus('<span class="err">error: ' + err.message + '</span>');
     } finally {
@@ -430,29 +556,32 @@ HTML = """<!DOCTYPE html>
     const url = document.getElementById('urlInput').value.trim();
     if (!url) return;
     setStatus('<span class="spinner"></span>fetching & converting…');
+    const { api_key, model } = getAIParams();
 
     try {
       const res = await fetch('/convert-url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url })
+        body: JSON.stringify({ url, api_key, model })
       });
       const data = await res.json();
       if (data.error) throw new Error(data.error);
-      showResult(data.markdown, data.title, data.chars, data.lines);
+      showResult(data.markdown, data.title, data.chars, data.lines, data.llm_used);
     } catch (err) {
       setStatus('<span class="err">error: ' + err.message + '</span>');
     }
   }
 
-  function showResult(md, title, chars, lines) {
+  function showResult(md, title, chars, lines, llmUsed) {
     markdownContent = md;
     document.getElementById('placeholder').style.display = 'none';
     document.getElementById('raw-view').textContent = md;
     document.getElementById('rendered-view').innerHTML = marked.parse(md);
+    document.getElementById('downloadBtn').style.display = '';
     switchTab(currentTab);
     setStatus(
       '<span class="ok">✓ converted</span>' +
+      (llmUsed ? '<span class="llm-pill">AI enhanced</span>' : '') +
       (title ? ' &nbsp;|&nbsp; ' + escHtml(title) : '') +
       ' &nbsp;|&nbsp; ' + chars.toLocaleString() + ' chars' +
       ' &nbsp;|&nbsp; ' + lines.toLocaleString() + ' lines'
@@ -474,6 +603,17 @@ HTML = """<!DOCTYPE html>
       btn.textContent = 'copied!';
       setTimeout(() => btn.textContent = 'copy', 1500);
     });
+  }
+
+  function downloadMarkdown() {
+    if (!markdownContent) return;
+    const filename = (selectedFile ? selectedFile.name.replace(/\.[^.]+$/, '') : 'converted') + '.md';
+    const blob = new Blob([markdownContent], { type: 'text/markdown' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(a.href);
   }
 
   function setStatus(html) {
@@ -499,19 +639,22 @@ def convert():
 
     f = request.files["file"]
     suffix = Path(f.filename).suffix.lower() or ".bin"
+    api_key = request.form.get("api_key", "").strip()
+    model = request.form.get("model", "gpt-4o").strip() or "gpt-4o"
 
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         f.save(tmp.name)
         tmp_path = tmp.name
 
     try:
-        result = md.convert(tmp_path)
-        markdown = result.markdown or result.text_content or ""
+        result = _get_md(api_key, model).convert(tmp_path)
+        markdown = getattr(result, "markdown", None) or result.text_content or ""
         return jsonify({
             "markdown": markdown,
             "title": result.title or "",
             "chars": len(markdown),
             "lines": markdown.count("\n") + 1,
+            "llm_used": bool(api_key),
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -522,16 +665,19 @@ def convert():
 def convert_url():
     data = request.get_json()
     url = data.get("url", "").strip()
+    api_key = data.get("api_key", "").strip()
+    model = data.get("model", "gpt-4o").strip() or "gpt-4o"
     if not url:
         return jsonify({"error": "No URL provided"}), 400
     try:
-        result = md.convert_url(url)
-        markdown = result.markdown or result.text_content or ""
+        result = _get_md(api_key, model).convert_url(url)
+        markdown = getattr(result, "markdown", None) or result.text_content or ""
         return jsonify({
             "markdown": markdown,
             "title": result.title or "",
             "chars": len(markdown),
             "lines": markdown.count("\n") + 1,
+            "llm_used": bool(api_key),
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
